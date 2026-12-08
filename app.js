@@ -575,7 +575,7 @@ function addHTML() {
     return `
     <div class="card">
       <div class="q-top"><b>${st.qi + 1} / ${st.queue.length}</b>
-        <span class="ai-state">${q.ai === 'loading' ? `<span class="spinner"></span> ${q.aiKind === 'local' ? esc(LOCAL.msg || '사진 분석 중') : 'AI가 태그 다는 중'}` : q.ai === 'done' ? (q.aiKind === 'local' ? '자동 분류됨 · 맞는지 확인만' : 'AI가 채움 · 확인만 하세요') : q.ai === 'error' ? '자동 분류 실패 · 직접 선택' : ''}</span></div>
+        <span class="ai-state">${q.ai === 'loading' ? `<span class="spinner"></span> ${q.aiKind === 'local' ? esc(LOCAL.msg || '사진 분석 중') : 'AI가 태그 다는 중'}` : q.ai === 'done' ? (q.aiKind === 'closet' ? (q.partial ? '일부만 보임 · 꼭 확인해 주세요' : '옷장 사진에서 찾음 · 확인만') : q.aiKind === 'local' ? '자동 분류됨 · 맞는지 확인만' : 'AI가 채움 · 확인만 하세요') : q.ai === 'error' ? '자동 분류 실패 · 직접 선택' : ''}</span></div>
       <img class="q-photo small" src="${q.url}" alt="">
       ${q.ai === 'done' && q.alts?.length && !q.d.touched ? `<div class="alts"><span class="muted">혹시</span>${q.alts.map(a => `<button class="chip" data-a="qalt" data-v="${esc(a)}">${esc(a)}</button>`).join('')}</div>` : ''}
       <div id="qform">${formHTML(q.d, true)}</div>
@@ -588,13 +588,16 @@ function addHTML() {
   }
   return `
   <div class="big-add">
-    <button class="btn primary" data-a="pick">사진으로 등록 (여러 장 한 번에)</button>
+    ${st.closetBusy ? `<div class="card ai-state"><span class="spinner"></span> 옷장 사진에서 옷을 찾는 중… (${st.closetBusy}장, 장당 30초~1분)</div>` : ''}
+    <button class="btn primary" data-a="closetpick">옷장 사진으로 한꺼번에 (AI)</button>
+    <button class="btn" data-a="pick">옷 한 벌씩 사진으로 등록</button>
     <button class="btn" data-a="quick">사진 없이 빠르게 등록</button>
   </div>
   <div class="card">
     <b>빨리 등록하는 요령</b>
     <ul class="tips">
-      <li>옷을 바닥이나 침대에 펼쳐 놓고 위에서 한 장씩 찍기</li>
+      <li><b>옷장 사진:</b> 문을 활짝 열고 정면에서, 옷걸이 옷은 조금씩 벌려 두면 더 많이 찾아요. 칸마다 나눠 찍어도 돼요(겹친 옷은 확인 화면에서 건너뛰기)</li>
+      <li>옷을 바닥이나 침대에 펼쳐 놓고 위에서 한 장씩 찍으면 가장 정확해요</li>
       <li>사진첩에서 여러 장을 한 번에 골라도 돼요 — 한 장씩 넘기며 확인만 하면 됩니다</li>
       <li>색은 사진에서 자동으로 추정해요. 종류를 고르면 두께·격식은 기본값이 들어가요</li>
       <li>${S.apiKey && S.autoTag ? 'Claude AI가 종류·색·두께까지 알아서 채웁니다' : S.localTag ? '사진을 고르면 폰 안에서 옷 종류를 자동으로 분류해요(무료). 처음 한 번 모델을 내려받아요(약 45MB, 와이파이 권장)' : '설정에서 자동 분류를 켜면 옷 종류를 알아서 골라 줘요'}</li>
@@ -683,6 +686,102 @@ function quickAddSheet() {
       else { d.name = ''; d.pattern = false; draw(body); body.scrollTop = 0; }
     });
   });
+}
+
+// ───────── 옷장 사진 한 장 → Claude가 옷 여러 벌을 찾아 잘라서 등록 대기열에 넣는다 ─────────
+const CLOSET_SCHEMA = () => ({
+  type: 'object', additionalProperties: false, required: ['items'],
+  properties: {
+    items: {
+      type: 'array', items: {
+        type: 'object', additionalProperties: false,
+        required: ['box', 'category', 'sub', 'color', 'pattern', 'warmth', 'formality', 'name', 'partial'],
+        properties: {
+          box: { type: 'array', items: { type: 'integer' } },
+          category: { type: 'string', enum: Object.keys(CATS) },
+          sub: { type: 'string', enum: ALL_SUBS },
+          color: { type: 'string', enum: COLORS.map(c => c.k) },
+          pattern: { type: 'boolean' },
+          warmth: { type: 'integer', enum: [1, 2, 3, 4, 5] },
+          formality: { type: 'integer', enum: [1, 2, 3] },
+          name: { type: 'string' },
+          partial: { type: 'boolean' },
+        },
+      },
+    },
+  },
+});
+const CLOSET_SYSTEM = () => `너는 옷장·행거·옷더미 사진 한 장에서 옷을 한 벌씩 찾아 옷장 앱에 넣을 목록을 만든다.
+규칙:
+- 옷걸이에 걸린 옷, 개어 쌓인 옷, 선반 위 신발·가방·모자 등 사진에서 구분되는 옷·잡화를 빠짐없이 한 벌씩 적는다. 같은 옷을 두 번 적지 않는다.
+- 옷인지 알아볼 수 없는 것(그림자, 상자, 이불 등)은 적지 않는다.
+- box는 그 옷이 보이는 영역을 [x0, y0, x1, y1]로, 사진 왼쪽 위가 0, 오른쪽 아래가 1000인 비율 좌표로 준다. 그 옷만 들어가게 꼭 맞게.
+- 옆면만 보이거나 많이 가려져서 종류·색을 확신하기 어려우면 partial=true로 하고 가장 그럴듯한 값을 적는다.
+category와 sub는 반드시 짝이 맞아야 한다: ${Object.entries(CATS).map(([k, c]) => `${k}=[${c.subs.join(', ')}]`).join(' / ')}.
+color는 가장 넓은 면적의 색: ${COLORS.map(c => `${c.k}(${c.n})`).join(', ')}. 청바지는 진하면 denim, 밝으면 lightdenim.
+warmth 1~5: 1 반팔·린넨, 2 얇은 긴팔·셔츠·가디건, 3 맨투맨·니트·청바지·자켓, 4 코트·가죽·두꺼운 니트, 5 패딩·두꺼운 목도리.
+formality 1~3: 1 캐주얼, 2 단정(셔츠·니트·슬랙스), 3 포멀(블레이저·정장·구두).
+pattern은 체크·스트라이프·프린트 등 무늬가 뚜렷하면 true.
+name은 한국어로 짧게(예: "네이비 꽈배기 니트").`;
+
+async function addClosetPhotos(files) {
+  files = [...files].filter(f => f.type.startsWith('image/') || /\.(heic|heif|jpe?g|png|webp)$/i.test(f.name));
+  if (!files.length) return;
+  if (!S.apiKey) { toast('옷장 사진 분석은 Claude API 키가 필요해요. 오른쪽 위 톱니바퀴에서 넣어 주세요', 4000); return; }
+  go('add');
+  st.closetBusy = (st.closetBusy || 0) + files.length; render();
+  let found = 0, failed = 0;
+  await Promise.all(files.map(async f => {
+    try { found += await closetOne(f); }
+    catch (e) { console.error(e); failed++; toast('옷장 사진 분석 실패: ' + e.message, 4000); }
+    finally { st.closetBusy--; if (st.tab === 'add') render(); }
+  }));
+  if (found) toast(`옷 ${found}벌을 찾았어요 · 한 벌씩 확인만 하세요`, 3500);
+  else if (!failed) toast('옷을 찾지 못했어요. 더 밝게, 정면에서 다시 찍어 주세요', 3500);
+}
+async function closetOne(file) {
+  const src = URL.createObjectURL(file);
+  let full;
+  try {
+    const img = new Image(); img.src = src; await img.decode();
+    const sc = Math.min(1, 2400 / Math.max(img.naturalWidth, img.naturalHeight));
+    full = document.createElement('canvas');
+    full.width = Math.round(img.naturalWidth * sc); full.height = Math.round(img.naturalHeight * sc);
+    full.getContext('2d').drawImage(img, 0, 0, full.width, full.height);
+  } finally { URL.revokeObjectURL(src); }
+  // Claude에는 긴 변 1568px로 보낸다(이보다 크면 서버에서 줄인다)
+  const sc = Math.min(1, 1568 / Math.max(full.width, full.height));
+  const send = document.createElement('canvas');
+  send.width = Math.round(full.width * sc); send.height = Math.round(full.height * sc);
+  send.getContext('2d').drawImage(full, 0, 0, send.width, send.height);
+  const data = await blobToB64(await new Promise(r => send.toBlob(r, 'image/jpeg', 0.85)));
+  const res = await aiSlot(() => callClaude({
+    system: CLOSET_SYSTEM(), schema: CLOSET_SCHEMA(), maxTokens: 16000,
+    content: [{ type: 'image', source: { type: 'base64', media_type: 'image/jpeg', data } }, { type: 'text', text: '이 사진에 있는 옷을 전부 한 벌씩 찾아줘.' }],
+  }));
+  let n = 0;
+  for (const t of res.items || []) {
+    if (!Array.isArray(t.box) || t.box.length !== 4) continue;
+    let [x0, y0, x1, y1] = t.box.map(v => Math.max(0, Math.min(1000, v)));
+    if (x1 < x0) [x0, x1] = [x1, x0];
+    if (y1 < y0) [y0, y1] = [y1, y0];
+    if (x1 - x0 < 15 || y1 - y0 < 15) continue;
+    const px = (x1 - x0) * 0.04, py = (y1 - y0) * 0.04;   // 박스가 살짝 빗나가도 옷이 잘리지 않게 여백
+    const X = Math.max(0, (x0 - px) / 1000 * full.width), Y = Math.max(0, (y0 - py) / 1000 * full.height);
+    const W = Math.min(full.width, (x1 + px) / 1000 * full.width) - X, H = Math.min(full.height, (y1 + py) / 1000 * full.height) - Y;
+    const k = Math.min(1, 900 / Math.max(W, H));
+    const c = document.createElement('canvas');
+    c.width = Math.max(1, Math.round(W * k)); c.height = Math.max(1, Math.round(H * k));
+    c.getContext('2d').drawImage(full, X, Y, W, H, 0, 0, c.width, c.height);
+    const blob = await new Promise(r => c.toBlob(r, 'image/jpeg', 0.85));
+    const cat = CATS[t.category] ? t.category : 'top';
+    const sub = CATS[cat].subs.includes(t.sub) ? t.sub : CATS[cat].subs[0];
+    const d = newDraft(COLOR[t.color] ? t.color : detectColor(c));
+    Object.assign(d, { cat, sub, pattern: !!t.pattern, warmth: t.warmth, formality: t.formality, name: t.name || '' });
+    st.queue.push({ id: uid(), blob, url: URL.createObjectURL(blob), d, ai: 'done', aiKind: 'closet', partial: !!t.partial });
+    n++;
+  }
+  return n;
 }
 
 // ───────── 무료 자동 분류: 폰 안에서 MobileCLIP으로 옷 종류 판별 ─────────
@@ -1141,7 +1240,7 @@ function settingsHTML() {
 
   <div class="section-title">초기화</div>
   <section class="card"><button class="btn ghost danger wide" data-a="wipe">모든 옷과 기록 지우기</button></section>
-  <p class="muted" style="text-align:center;font-size:12px">옷장 v3 · 날씨: Open-Meteo</p>`;
+  <p class="muted" style="text-align:center;font-size:12px">옷장 v4 · 날씨: Open-Meteo</p>`;
 }
 function locSheet() {
   openSheet(`<h3>날씨 위치</h3>
@@ -1251,6 +1350,7 @@ document.querySelector('.tabs').addEventListener('click', e => {
 });
 $('#sheet').addEventListener('click', e => { if (e.target.hasAttribute('data-close')) closeSheet(); });
 $('#fileInput').addEventListener('change', e => { const f = e.target.files; addFiles(f).finally(() => { e.target.value = ''; }); });
+$('#closetInput').addEventListener('change', e => { const f = [...e.target.files]; e.target.value = ''; addClosetPhotos(f); });
 $('#importInput').addEventListener('change', e => { const f = e.target.files[0]; if (f) importBackup(f); e.target.value = ''; });
 
 $('#view').addEventListener('click', async e => {
@@ -1286,6 +1386,7 @@ $('#view').addEventListener('click', async e => {
     case 'filter': st.filter = v; render(); break;
     case 'item': itemSheet(v); break;
     case 'pick': $('#fileInput').click(); break;
+    case 'closetpick': if (!S.apiKey) { toast('옷장 사진 분석은 Claude API 키가 필요해요. 오른쪽 위 톱니바퀴에서 넣어 주세요', 4000); break; } $('#closetInput').click(); break;
     case 'quick': quickAddSheet(); break;
     case 'qsave': await saveQueueItem(); break;
     case 'qskip': dropQueue(); break;
