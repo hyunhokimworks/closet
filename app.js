@@ -589,7 +589,7 @@ function addHTML() {
   return `
   <div class="big-add">
     ${st.closetBusy ? `<div class="card ai-state"><span class="spinner"></span> 옷장 사진에서 옷을 찾는 중… (${st.closetBusy}장, 장당 30초~1분)</div>` : ''}
-    <button class="btn primary" data-a="closetpick">옷장 사진으로 한꺼번에 (AI)</button>
+    <button class="btn primary" data-a="closetpick">옷장 사진으로 한꺼번에</button>
     <button class="btn" data-a="pick">옷 한 벌씩 사진으로 등록</button>
     <button class="btn" data-a="quick">사진 없이 빠르게 등록</button>
   </div>
@@ -724,10 +724,22 @@ formality 1~3: 1 캐주얼, 2 단정(셔츠·니트·슬랙스), 3 포멀(블레
 pattern은 체크·스트라이프·프린트 등 무늬가 뚜렷하면 true.
 name은 한국어로 짧게(예: "네이비 꽈배기 니트").`;
 
+function closetGuideSheet() {
+  openSheet(`<h3>옷장 사진으로 한꺼번에 등록</h3>
+    <ol class="tips">
+      <li>텔레그램 비서에게 옷장 사진을 보내면서 설명에 <b>옷장</b>이라고 적어 주세요. 여러 장을 한 번에 보내도 돼요.</li>
+      <li>비서가 옷을 한 벌씩 찾아 잘라서 <b>등록 파일</b>을 보내 줘요(장당 1~2분, 구독으로 처리라 추가 요금 없음).</li>
+      <li>파일을 눌러 공유 → <b>파일에 저장</b>.</li>
+      <li>아래 버튼을 눌러 그 파일을 고르면 끝. 기존 옷은 그대로 두고 추가돼요.</li>
+    </ol>
+    <button class="btn primary wide" data-a="import">등록 파일 불러오기</button>
+    <p class="muted" style="font-size:12px;margin-top:10px">맥이 켜져 있어야 비서가 처리해요. 설정에 Claude API 키를 넣으면 앱 안에서 바로 처리할 수도 있어요(사진당 요금 별도).</p>`,
+  body => body.addEventListener('click', e => { if (e.target.closest('[data-a="import"]')) { closeSheet(); $('#importInput').click(); } }));
+}
 async function addClosetPhotos(files) {
   files = [...files].filter(f => f.type.startsWith('image/') || /\.(heic|heif|jpe?g|png|webp)$/i.test(f.name));
   if (!files.length) return;
-  if (!S.apiKey) { toast('옷장 사진 분석은 Claude API 키가 필요해요. 오른쪽 위 톱니바퀴에서 넣어 주세요', 4000); return; }
+  if (!S.apiKey) { closetGuideSheet(); return; }
   go('add');
   st.closetBusy = (st.closetBusy || 0) + files.length; render();
   let found = 0, failed = 0;
@@ -1240,7 +1252,7 @@ function settingsHTML() {
 
   <div class="section-title">초기화</div>
   <section class="card"><button class="btn ghost danger wide" data-a="wipe">모든 옷과 기록 지우기</button></section>
-  <p class="muted" style="text-align:center;font-size:12px">옷장 v4 · 날씨: Open-Meteo</p>`;
+  <p class="muted" style="text-align:center;font-size:12px">옷장 v5 · 날씨: Open-Meteo</p>`;
 }
 function locSheet() {
   openSheet(`<h3>날씨 위치</h3>
@@ -1386,7 +1398,7 @@ $('#view').addEventListener('click', async e => {
     case 'filter': st.filter = v; render(); break;
     case 'item': itemSheet(v); break;
     case 'pick': $('#fileInput').click(); break;
-    case 'closetpick': if (!S.apiKey) { toast('옷장 사진 분석은 Claude API 키가 필요해요. 오른쪽 위 톱니바퀴에서 넣어 주세요', 4000); break; } $('#closetInput').click(); break;
+    case 'closetpick': if (!S.apiKey) { closetGuideSheet(); break; } $('#closetInput').click(); break;
     case 'quick': quickAddSheet(); break;
     case 'qsave': await saveQueueItem(); break;
     case 'qskip': dropQueue(); break;
