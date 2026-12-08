@@ -113,7 +113,7 @@ const DB = (() => {
 const S = Object.assign({
   loc: { lat: 37.5665, lon: 126.978, name: '서울' },
   personal: 0,            // 체감 보정(추위 타면 −, 더위 타면 +)
-  apiKey: '', model: 'claude-opus-5-5', autoTag: true,
+  apiKey: '', model: 'claude-opus-5-5', autoTag: true, localTag: true,
   occasion: 'daily',
 }, ls.get('closet.settings', {}));
 const saveS = () => ls.set('closet.settings', S);
@@ -575,8 +575,9 @@ function addHTML() {
     return `
     <div class="card">
       <div class="q-top"><b>${st.qi + 1} / ${st.queue.length}</b>
-        <span class="ai-state">${q.ai === 'loading' ? '<span class="spinner"></span> AI가 태그 다는 중' : q.ai === 'done' ? 'AI가 채움 · 확인만 하세요' : q.ai === 'error' ? 'AI 실패 · 직접 선택' : ''}</span></div>
+        <span class="ai-state">${q.ai === 'loading' ? `<span class="spinner"></span> ${q.aiKind === 'local' ? esc(LOCAL.msg || '사진 분석 중') : 'AI가 태그 다는 중'}` : q.ai === 'done' ? (q.aiKind === 'local' ? '자동 분류됨 · 맞는지 확인만' : 'AI가 채움 · 확인만 하세요') : q.ai === 'error' ? '자동 분류 실패 · 직접 선택' : ''}</span></div>
       <img class="q-photo small" src="${q.url}" alt="">
+      ${q.ai === 'done' && q.alts?.length && !q.d.touched ? `<div class="alts"><span class="muted">혹시</span>${q.alts.map(a => `<button class="chip" data-a="qalt" data-v="${esc(a)}">${esc(a)}</button>`).join('')}</div>` : ''}
       <div id="qform">${formHTML(q.d, true)}</div>
       ${S.apiKey && q.ai !== 'loading' ? `<button class="btn wide" data-a="qai" style="margin-bottom:8px">AI로 다시 채우기</button>` : ''}
       <div class="row q-actions">
@@ -596,7 +597,7 @@ function addHTML() {
       <li>옷을 바닥이나 침대에 펼쳐 놓고 위에서 한 장씩 찍기</li>
       <li>사진첩에서 여러 장을 한 번에 골라도 돼요 — 한 장씩 넘기며 확인만 하면 됩니다</li>
       <li>색은 사진에서 자동으로 추정해요. 종류를 고르면 두께·격식은 기본값이 들어가요</li>
-      <li>${S.apiKey ? 'AI 자동 태깅이 켜져 있어요. 종류·색·두께까지 알아서 채웁니다' : '설정에 Claude API 키를 넣으면 AI가 종류·색·두께까지 자동으로 채워요'}</li>
+      <li>${S.apiKey && S.autoTag ? 'Claude AI가 종류·색·두께까지 알아서 채웁니다' : S.localTag ? '사진을 고르면 폰 안에서 옷 종류를 자동으로 분류해요(무료). 처음 한 번 모델을 내려받아요(약 45MB, 와이파이 권장)' : '설정에서 자동 분류를 켜면 옷 종류를 알아서 골라 줘요'}</li>
       <li>잘 안 입는 옷도 넣어 두면 "오래 안 입은 옷"을 코디에 섞어 줍니다</li>
     </ul>
   </div>`;
@@ -613,6 +614,7 @@ async function addFiles(files) {
       const q = { id: uid(), blob, url: URL.createObjectURL(blob), d: newDraft(color), ai: null };
       st.queue.push(q);
       if (S.apiKey && S.autoTag) aiTagQueue(q);
+      else if (S.localTag) localTagQueue(q);
       if (st.queue.length === 1) render();
     } catch (e) { console.error(e); toast('읽을 수 없는 사진이 있어 건너뜀'); }
   }
@@ -680,6 +682,62 @@ function quickAddSheet() {
       if (x === 'done') { closeSheet(); go('closet'); }
       else { d.name = ''; d.pattern = false; draw(body); body.scrollTop = 0; }
     });
+  });
+}
+
+// ───────── 무료 자동 분류: 폰 안에서 MobileCLIP으로 옷 종류 판별 ─────────
+// 글자 쪽 임베딩은 미리 계산해 clip-text.json에 넣어 두고, 폰에서는 이미지 모델(약 45MB)만 돌린다.
+const LOCAL = { lib: null, model: null, proc: null, emb: null, loading: null, msg: '' };
+const TJS = 'https://cdn.jsdelivr.net/npm/@huggingface/transformers@3.8.1/dist/transformers.min.js';
+function localMsg(m) { LOCAL.msg = m; const el = $('.ai-state'); const q = st.queue[st.qi]; if (el && q && q.ai === 'loading' && q.aiKind === 'local') el.innerHTML = `<span class="spinner"></span> ${esc(m)}`; }
+function localModel() {
+  if (LOCAL.model) return Promise.resolve(LOCAL);
+  if (!LOCAL.loading) LOCAL.loading = (async () => {
+    localMsg('분류 모델 준비 중');
+    const T = await import(TJS);
+    T.env.allowLocalModels = false;
+    const emb = await fetch('clip-text.json').then(r => r.json());
+    const prog = {};
+    const cb = p => {
+      if (p.status !== 'progress' || !p.total) return;
+      prog[p.file] = [p.loaded, p.total];
+      const [l, t] = Object.values(prog).reduce((a, [x, y]) => [a[0] + x, a[1] + y], [0, 0]);
+      if (t > 1e6) localMsg(`모델 내려받는 중 ${Math.min(99, Math.round(l / t * 100))}% (처음 한 번만)`);
+    };
+    const [proc, model] = await Promise.all([
+      T.AutoProcessor.from_pretrained(emb.model, { progress_callback: cb }),
+      T.CLIPVisionModelWithProjection.from_pretrained(emb.model, { dtype: 'fp32', progress_callback: cb }),
+    ]);
+    Object.assign(LOCAL, { lib: T, proc, model, emb, msg: '사진 분석 중' });
+    return LOCAL;
+  })().catch(e => { LOCAL.loading = null; throw e; });
+  return LOCAL.loading;
+}
+async function localClassify(blob) {
+  const L = await localModel();
+  const img = await L.lib.RawImage.fromBlob(blob);
+  const { image_embeds } = await L.model(await L.proc(img));
+  const e = image_embeds.normalize().tolist()[0];
+  const dot = v => v.reduce((s, x, i) => s + x * e[i], 0);
+  const sc = Object.entries(L.emb.subs).filter(([k]) => SUB_CAT[k]).map(([k, v]) => [k, dot(v)]).sort((a, b) => b[1] - a[1]);
+  return { sub: sc[0][0], alts: sc.slice(1, 4).map(x => x[0]), pattern: dot(L.emb.pattern.pattern) - dot(L.emb.pattern.plain) > 0.01 };
+}
+let localChain = Promise.resolve();
+function localTagQueue(q) {
+  q.ai = 'loading'; q.aiKind = 'local';
+  localChain = localChain.then(async () => {
+    if (!st.queue.includes(q)) return;
+    try {
+      const r = await localClassify(q.blob);
+      if (!st.queue.includes(q)) return;
+      q.alts = r.alts;
+      if (!q.d.touched) Object.assign(q.d, { cat: SUB_CAT[r.sub], sub: r.sub, warmth: SUB_DEF[r.sub][0], formality: SUB_DEF[r.sub][1], pattern: r.pattern });
+      q.ai = 'done';
+    } catch (e) {
+      console.error(e); q.ai = 'error';
+      if (st.queue[st.qi] === q) toast('자동 분류 실패(인터넷 연결 확인): 직접 골라 주세요', 3500);
+    }
+    if (st.queue[st.qi] === q && st.tab === 'add') render();
   });
 }
 
@@ -1056,6 +1114,12 @@ function settingsHTML() {
     <div class="row"><button class="btn" data-a="pers" data-v="-1">추위 탐 −</button><b style="min-width:52px;text-align:center">${S.personal > 0 ? '+' : ''}${S.personal}°</b><button class="btn" data-a="pers" data-v="1">더위 탐 +</button></div>
   </section>
 
+  <div class="section-title">사진 자동 분류 (무료)</div>
+  <section class="card">
+    <label class="tog"><input type="checkbox" data-a="localtag" ${S.localTag ? 'checked' : ''}> 사진 등록할 때 옷 종류 자동 분류</label>
+    <div class="muted" style="font-size:13px;margin-top:8px">폰 안에서 처리돼 사진이 밖으로 나가지 않고 요금도 없어요. 처음 한 번 모델(약 45MB)을 내려받아요. 상의·하의·신발 같은 큰 분류는 잘 맞히고, 니트/맨투맨 같은 세부 종류는 가끔 틀려서 '혹시' 버튼으로 바로 고칠 수 있어요. 아래 Claude API 키가 있으면 그쪽이 더 정확해서 키를 우선 씁니다.</div>
+  </section>
+
   <div class="section-title">AI (선택)</div>
   <section class="card">
     <div class="muted" style="font-size:14px">Claude API 키를 넣으면 ① 사진만 찍으면 종류·색·두께 자동 입력 ② AI 스타일리스트 코디가 켜집니다. 키는 이 폰에만 저장되고 Anthropic 서버로만 전송돼요. 사용량만큼 API 요금이 나와요(Claude Max 구독과 별도).</div>
@@ -1077,7 +1141,7 @@ function settingsHTML() {
 
   <div class="section-title">초기화</div>
   <section class="card"><button class="btn ghost danger wide" data-a="wipe">모든 옷과 기록 지우기</button></section>
-  <p class="muted" style="text-align:center;font-size:12px">옷장 v2 · 날씨: Open-Meteo</p>`;
+  <p class="muted" style="text-align:center;font-size:12px">옷장 v3 · 날씨: Open-Meteo</p>`;
 }
 function locSheet() {
   openSheet(`<h3>날씨 위치</h3>
@@ -1226,6 +1290,12 @@ $('#view').addEventListener('click', async e => {
     case 'qsave': await saveQueueItem(); break;
     case 'qskip': dropQueue(); break;
     case 'qai': aiTagQueue(st.queue[st.qi], true); break;
+    case 'qalt': {
+      const q = st.queue[st.qi]; if (!q || !SUB_CAT[v]) break;
+      Object.assign(q.d, { cat: SUB_CAT[v], sub: v, warmth: SUB_DEF[v][0], formality: SUB_DEF[v][1], touched: true });
+      render(); break;
+    }
+    case 'localtag': S.localTag = b.checked; saveS(); toast(S.localTag ? '자동 분류를 켰어요' : '자동 분류를 껐어요'); break;
     case 'delwear': {
       if (!confirm('이 기록을 지울까요?')) break;
       await DB.del('wears', v); st.wears = st.wears.filter(w => w.id !== v);
