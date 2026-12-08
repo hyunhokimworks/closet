@@ -727,13 +727,12 @@ name은 한국어로 짧게(예: "네이비 꽈배기 니트").`;
 function closetGuideSheet() {
   openSheet(`<h3>옷장 사진으로 한꺼번에 등록</h3>
     <ol class="tips">
-      <li>텔레그램 비서에게 옷장 사진을 보내면서 설명에 <b>옷장</b>이라고 적어 주세요. 여러 장을 한 번에 보내도 돼요.</li>
-      <li>비서가 옷을 한 벌씩 찾아 잘라서 <b>등록 파일</b>을 보내 줘요(장당 1~2분, 구독으로 처리라 추가 요금 없음).</li>
-      <li>파일을 눌러 공유 → <b>파일에 저장</b>.</li>
-      <li>아래 버튼을 눌러 그 파일을 고르면 끝. 기존 옷은 그대로 두고 추가돼요.</li>
+      <li>사진 앱에서 옷장 사진을 고르고 공유 → <b>파일에 저장</b> → iCloud Drive › 문서 › 옷장 › <b>사진</b> 폴더에 저장. 여러 장 한 번에 돼요.</li>
+      <li>맥의 Claude에게 <b>"옷장 사진 처리해"</b>라고 말하기. 옷을 한 벌씩 찾아 잘라서 등록 파일을 만들어 줘요(장당 30초 안팎, 구독으로 처리).</li>
+      <li>아래 버튼 → iCloud Drive › 문서 › 옷장 › <b>등록파일</b>에서 새 파일을 고르면 끝. 기존 옷은 그대로 두고 추가돼요.</li>
     </ol>
     <button class="btn primary wide" data-a="import">등록 파일 불러오기</button>
-    <p class="muted" style="font-size:12px;margin-top:10px">맥이 켜져 있어야 비서가 처리해요. 설정에 Claude API 키를 넣으면 앱 안에서 바로 처리할 수도 있어요(사진당 요금 별도).</p>`,
+    <p class="muted" style="font-size:12px;margin-top:10px">설정에 Claude API 키를 넣으면 앱 안에서 바로 처리할 수도 있어요(사진당 요금 별도).</p>`,
   body => body.addEventListener('click', e => { if (e.target.closest('[data-a="import"]')) { closeSheet(); $('#importInput').click(); } }));
 }
 async function addClosetPhotos(files) {
@@ -1252,7 +1251,7 @@ function settingsHTML() {
 
   <div class="section-title">초기화</div>
   <section class="card"><button class="btn ghost danger wide" data-a="wipe">모든 옷과 기록 지우기</button></section>
-  <p class="muted" style="text-align:center;font-size:12px">옷장 v5 · 날씨: Open-Meteo</p>`;
+  <p class="muted" style="text-align:center;font-size:12px">옷장 v6 · 날씨: Open-Meteo</p>`;
 }
 function locSheet() {
   openSheet(`<h3>날씨 위치</h3>
