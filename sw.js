@@ -1,5 +1,5 @@
 // 앱 화면 파일을 캐시해 오프라인에서도 열리게 한다. 날씨·AI 요청은 건드리지 않는다.
-const V = 'closet-v1';
+const V = 'closet-v2';
 const SHELL = ['./', 'index.html', 'style.css', 'app.js', 'manifest.webmanifest',
   'icons/icon-180.png', 'icons/icon-192.png', 'icons/icon-512.png'];
 

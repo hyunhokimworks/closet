@@ -124,6 +124,7 @@ const st = {
   outfits: [], outKey: '', ai: null, aiBusy: false,
   filter: 'all', queue: [], qi: 0,
   dislikes: new Set(ls.get('closet.dislikes', [])),
+  chat: null, chatBusy: false,
 };
 const byId = id => st.items.find(i => i.id === id);
 const urls = new Map();
@@ -158,9 +159,9 @@ async function loadWeather(force) {
     st.wxErr = '날씨를 못 불러왔어요. 오프라인이면 마지막 날씨를 씁니다.';
   }
 }
-function dayWeather() {
+function dayWeather(day = st.day) {
   const h = st.wx; if (!h) return null;
-  const d = new Date(); d.setDate(d.getDate() + st.day);
+  const d = new Date(); d.setDate(d.getDate() + day);
   const key = dateKey(d);
   const idx = h.time.map((t, i) => [t, i]).filter(([t]) => t.startsWith(key) && +t.slice(11, 13) >= 8 && +t.slice(11, 13) <= 21).map(([, i]) => i);
   if (!idx.length) return null;
@@ -182,12 +183,14 @@ const BAND = {
 };
 
 // ───────── 추천 엔진 ─────────
-function makeCtx() {
-  const w = dayWeather();
-  const feels = (w ? w.feels : 15) + S.personal + st.adj;
+function makeCtx(o = {}) {
+  const day = o.day ?? st.day, occ = OCC[o.occ] ? o.occ : S.occasion;
+  const w = dayWeather(day);
+  const feels = (w ? w.feels : 15) + S.personal + (o.adj ?? st.adj);
   const W = warmthFor(feels);
   return {
-    w, feels, W, occ: S.occasion, formal: OCC[S.occasion].f,
+    w, feels, W, day, occ, formal: Math.max(1, Math.min(3, OCC[occ].f + (o.fDelta || 0))),
+    fW: o.fDelta ? 1.8 : 1, pin: o.pin !== undefined ? o.pin : st.pin, seed: o.seed ?? st.seed, pref: o.pref || null, want: o.want || null,
     rain: w ? (w.rain >= 50 || (w.code >= 51 && w.code < 95 && w.code !== 45 && w.code !== 48)) : false,
     swing: w ? w.swing : 0,
     targets: {
@@ -213,12 +216,21 @@ function itemFit(it, ctx, strict = true) {
   if (!(strict && wd >= 2 && slot !== 'acc')) {
     s = -wd * WW[slot];
     const fd = Math.abs(it.formality - ctx.formal);
-    s -= slot === 'shoes' ? fd * 0.6 : fd >= 1.8 ? 4 : fd * 1.2;
-    if (ctx.occ === 'sport') s += SPORTY.has(it.sub) ? 1.5 : it.formality >= 2 ? -2 : 0;
+    s -= (slot === 'shoes' ? fd * 0.6 : fd >= 1.8 ? 4 : fd * 1.2) * ctx.fW;
+    if (ctx.occ === 'sport') s += SPORTY.has(it.sub) ? 1.5 : it.formality >= 2 ? -2 : slot === 'bottom' ? -1.5 : 0;
     const d = daysSince(it.lastWorn), rw = slot === 'outer' || slot === 'shoes' ? 0.3 : 1;
     if (d <= 1) s -= 3 * rw; else if (d <= 3) s -= 1.5 * rw; else if (d >= 14) s += 0.3;
     if (it.fav) s += 0.5;
     if (ctx.rain && (slot === 'shoes' || slot === 'bottom') && col(it.color).L > 0.8) s -= 1.8;
+    const p = ctx.pref;
+    if (p) {
+      const c = col(it.color);
+      if (p.colors?.length && slot !== 'acc' && p.colors.includes(it.color)) s += 1.5;
+      if (p.tone === 'dark') s += c.L < 0.35 ? 0.7 : c.L > 0.75 ? -0.5 : 0;
+      if (p.tone === 'bright') s += (!c.neutral || c.L > 0.75) ? 0.7 : c.L < 0.3 ? -0.4 : 0;
+      if (p.sporty && SPORTY.has(it.sub)) s += 1;
+      if (p.avoidSubs?.includes(it.sub) || p.avoidColors?.includes(it.color)) s -= 8;
+    }
   }
   ctx.fit.set(k, s);
   return s;
@@ -265,6 +277,7 @@ function evalOutfit(sl, ctx, withNotes) {
     if (good && notes) notes.push(ctx.swing >= 8 ? '일교차가 커서 겉옷 하나 챙기기' : '살짝 쌀쌀해서 가벼운 겉옷');
   }
   if (st.dislikes.has(comboKey(sl))) s -= 6;
+  if (ctx.shown?.has(comboKey(sl))) s -= 4;
   const recent = st.wears.filter(w => daysSince(w.date) <= 7 && w.date !== dateKey());
   if (recent.some(w => comboKey(w.slots || {}) === comboKey(sl))) s -= 2;
   if (notes) {
@@ -278,29 +291,33 @@ function evalOutfit(sl, ctx, withNotes) {
 
 function generate(ctx) {
   const avail = st.items.filter(i => !i.laundry);
-  const pin = st.pin && byId(st.pin);
+  const pin = ctx.pin && byId(ctx.pin);
+  const want = ctx.want && avail.some(i => i.sub === ctx.want.sub) ? ctx.want : null;
+  const fix = pin ? pin.cat : want ? want.cat : null;
   const cand = (cat, n) => {
     if (pin && pin.cat === cat) return [pin];
     const all = avail.filter(i => i.cat === cat);
     let list = all.filter(i => itemFit(i, ctx) !== null);
     if (!list.length) list = all;
+    if (want && want.cat === cat) list = all.filter(i => i.sub === want.sub);
     return list.sort((a, b) => (itemFit(b, ctx, false) ?? -9) - (itemFit(a, ctx, false) ?? -9)).slice(0, n);
   };
   const tops = cand('top', 10), bottoms = cand('bottom', 10), dresses = cand('dress', 6);
   let outers = [null];
-  if (ctx.W >= 3 || (pin && pin.cat === 'outer')) { const o = cand('outer', 8); outers = o.length ? o : [null]; }
+  if (ctx.W >= 3 || fix === 'outer') { const o = cand('outer', 8); outers = o.length ? o : [null]; }
   else if (ctx.W >= 2) outers = [null, ...cand('outer', 5)];
   const shoesL = cand('shoes', 6), shoes = shoesL.length ? shoesL : [null];
   let acc = null;
   if (pin && pin.cat === 'acc') acc = pin;
+  else if (fix === 'acc') acc = cand('acc', 1)[0] || null;
   else if (ctx.W >= 4.5) acc = avail.find(i => i.sub === '목도리') || null;
 
   const bases = [];
-  if (!pin || pin.cat !== 'dress') for (const t of tops) for (const b of bottoms) bases.push({ top: t.id, bottom: b.id });
-  if (!pin || pin.cat === 'dress' || !['top', 'bottom'].includes(pin.cat)) for (const d of dresses) bases.push({ dress: d.id });
+  if (fix !== 'dress') for (const t of tops) for (const b of bottoms) bases.push({ top: t.id, bottom: b.id });
+  if (!fix || fix === 'dress' || !['top', 'bottom'].includes(fix)) for (const d of dresses) bases.push({ dress: d.id });
 
-  const rand = rng(hashStr(dateKey() + st.day + S.occasion) + st.seed * 7919);
-  const noise = st.seed ? 1.2 : 0.5;
+  const rand = rng(hashStr(dateKey() + ctx.day + ctx.occ) + ctx.seed * 7919);
+  const noise = ctx.seed ? 1.2 : 0.5;
   const all = [];
   for (const base of bases) for (const o of outers) for (const sh of shoes) {
     const sl = { ...base, outer: o && o.id, shoes: sh && sh.id, acc: acc && acc.id };
@@ -358,6 +375,7 @@ function todayHTML() {
   </section>
 
   <div class="chips scroll">${Object.entries(OCC).map(([k, o]) => `<button class="chip ${S.occasion === k ? 'on' : ''}" data-a="occ" data-v="${k}">${o.l}</button>`).join('')}</div>
+  <button class="ask-bar" data-a="gochat">💬 어디 가는지, 어떤 느낌인지 말로 물어보기</button>
 
   ${st.pin && byId(st.pin) ? `<div class="pin"><span>📌 <b>${esc(itemName(byId(st.pin)))}</b> 기준으로 코디 중</span><button class="link" data-a="unpin">해제</button></div>` : ''}
 
@@ -405,10 +423,10 @@ function aiSection() {
     ${st.ai ? st.ai.map((o, i) => outfitCard(o, i, 'ai')).join('') : ''}
     <button class="btn wide" data-a="ai" ${st.aiBusy ? 'disabled' : ''}>${st.aiBusy ? '<span class="spinner"></span> 고르는 중…' : st.ai ? 'AI에게 다시 물어보기' : 'AI에게 코디 물어보기'}</button>`;
 }
-const outfitOf = (src, i) => (src === 'ai' ? st.ai : st.outfits)[i];
+const outfitOf = (src, i) => (src === 'ai' ? st.ai : src === 'chat' ? st.chat.outs : st.outfits)[i];
 
 function swapSheet(src, i, slot) {
-  const o = outfitOf(src, i), ctx = makeCtx();
+  const o = outfitOf(src, i), ctx = makeCtx(o.opts);
   const cur = o.sl[slot];
   const list = st.items.filter(it => it.cat === slot && !it.laundry)
     .map(it => ({ it, s: evalOutfit({ ...o.sl, [slot]: it.id }, ctx).s }))
@@ -423,24 +441,27 @@ function swapSheet(src, i, slot) {
     body.addEventListener('click', e => {
       const b = e.target.closest('[data-pick]'); if (!b) return;
       o.sl = { ...o.sl, [slot]: b.dataset.pick || null };
-      if (src === 'rule') Object.assign(o, evalOutfit(o.sl, ctx, true));
-      closeSheet(); render();
+      if (src === 'rule' || o.src === 'rule') Object.assign(o, evalOutfit(o.sl, ctx, true));
+      closeSheet();
+      if (src === 'chat') { saveChat(); render(); outfitPopup(i); } else render();
     });
   });
 }
 
 async function wear(src, i) {
   const o = outfitOf(src, i);
-  const today = dateKey();
+  const ahead = o.opts?.day || 0, dd = new Date(); dd.setDate(dd.getDate() + ahead);
+  const today = dateKey(dd), dl = ahead ? '내일' : '오늘';
   const old = st.wears.find(w => w.date === today);
-  if (old && !confirm('오늘 기록이 이미 있어요. 이 코디로 바꿀까요?')) return;
+  if (old && !confirm(`${dl} 기록이 이미 있어요. 이 코디로 바꿀까요?`)) return false;
   if (old) { await DB.del('wears', old.id); st.wears = st.wears.filter(w => w !== old); }
-  const ctx = makeCtx();
-  const w = { id: uid(), date: today, ts: Date.now(), slots: { ...o.sl }, occ: S.occasion, feels: Math.round(ctx.feels), fb: null };
+  const ctx = makeCtx(o.opts);
+  const w = { id: uid(), date: today, ts: Date.now(), slots: { ...o.sl }, occ: o.occ || S.occasion, feels: Math.round(ctx.feels), fb: null };
   await DB.put('wears', w); st.wears.push(w);
   await recomputeWearStats();
-  toast('오늘 코디로 기록했어요');
-  render(); window.scrollTo({ top: 0, behavior: 'smooth' });
+  toast(`${dl} 코디로 기록했어요`);
+  render(); if (src !== 'chat') window.scrollTo({ top: 0, behavior: 'smooth' });
+  return true;
 }
 async function recomputeWearStats() {
   const last = {}, cnt = {};
@@ -663,11 +684,11 @@ function quickAddSheet() {
 }
 
 // ───────── Claude API(선택) ─────────
-async function callClaude({ system, content, schema, maxTokens = 4000 }) {
+async function callClaude({ system, content, messages, schema, maxTokens = 4000 }) {
   if (!S.apiKey) throw new Error('API 키가 없습니다');
   const body = {
     model: S.model, max_tokens: maxTokens, system,
-    messages: [{ role: 'user', content }],
+    messages: messages || [{ role: 'user', content }],
     output_config: { effort: 'low', format: { type: 'json_schema', schema } },
   };
   const headers = {
@@ -738,6 +759,11 @@ async function aiTagQueue(q, force) {
   }
   if (st.queue[st.qi] === q && st.tab === 'add') render();
 }
+const closetForAI = () => st.items.filter(i => !i.laundry).map(i => ({
+  id: i.id, 종류: CATS[i.cat].l, 세부: i.sub, 색: col(i.color).n, 무늬: i.pattern, 두께: i.warmth, 격식: i.formality,
+  이름: i.name || undefined, 마지막착용: i.lastWorn ? `${daysSince(i.lastWorn)}일 전` : '없음', 즐겨찾기: i.fav || undefined,
+}));
+const recentForAI = () => st.wears.slice(-7).map(w => Object.values(w.slots).filter(Boolean).map(id => byId(id)).filter(Boolean).map(itemName).join(' + '));
 const STYLE_SCHEMA = {
   type: 'object', additionalProperties: false, required: ['outfits'],
   properties: {
@@ -753,11 +779,7 @@ async function askStylist() {
   const ctx = makeCtx();
   st.aiBusy = true; render();
   try {
-    const closet = st.items.filter(i => !i.laundry).map(i => ({
-      id: i.id, 종류: CATS[i.cat].l, 세부: i.sub, 색: col(i.color).n, 무늬: i.pattern, 두께: i.warmth, 격식: i.formality,
-      이름: i.name || undefined, 마지막착용: i.lastWorn ? `${daysSince(i.lastWorn)}일 전` : '없음', 즐겨찾기: i.fav || undefined,
-    }));
-    const recent = st.wears.slice(-7).map(w => Object.values(w.slots).filter(Boolean).map(id => byId(id)).filter(Boolean).map(itemName).join(' + '));
+    const closet = closetForAI(), recent = recentForAI();
     const res = await callClaude({
       system: '너는 실용적인 개인 스타일리스트다. 사용자의 실제 옷장에 있는 옷(id)만 써서 코디 3개를 고른다. 날씨에 맞는 두께, 상황에 맞는 격식, 색 조화를 지키고, 최근 입은 조합은 피한다. 각 코디는 상의+하의(또는 원피스·셋업), 필요하면 아우터·신발·소품. title은 6자 안팎, reason은 한국어 한두 문장으로 왜 좋은지.',
       schema: STYLE_SCHEMA, maxTokens: 6000,
@@ -775,6 +797,220 @@ async function askStylist() {
     if (!st.ai.length) toast('AI가 쓸 만한 조합을 못 만들었어요');
   } catch (e) { console.error(e); toast('AI 오류: ' + e.message, 4000); }
   st.aiBusy = false; render();
+}
+
+// ───────── 화면: 채팅 스타일리스트 ─────────
+// 키 없으면 문장에서 상황·스타일·색·옷 종류를 뽑아 규칙 엔진으로, 키 있으면 Claude가 대화로 고른다.
+function loadChat() {
+  const c = ls.get('closet.chat', null);
+  return c && c.date === dateKey() ? c : { date: dateKey(), msgs: [], outs: [], req: null };
+}
+const saveChat = () => ls.set('closet.chat', st.chat);
+
+const SUB_CAT = Object.fromEntries(Object.entries(CATS).flatMap(([k, c]) => c.subs.map(s => [s, k])));
+const SUB_WORDS = (() => {
+  const w = [];
+  for (const s of Object.keys(SUB_CAT)) { w.push([s, s], [s.replace(/\s/g, ''), s]); if (s.includes('·')) s.split('·').forEach(x => w.push([x, s])); }
+  Object.entries({
+    티셔츠: '반팔 티', 반팔: '반팔 티', 긴팔: '긴팔 티', 데님: '청바지', 스커트: '치마', 롱패딩: '패딩', 숏패딩: '패딩', 스니커즈: '운동화',
+    트레이닝복: '트레이닝', 츄리닝: '트레이닝', 머플러: '목도리', 캡: '모자', 비니: '모자', 재킷: '자켓', 블레이져: '블레이저', 후드티: '후드', 정장: '셋업', 반바지: '반바지',
+  }).forEach(([a, s]) => w.push([a, s]));
+  return w.sort((a, b) => b[0].length - a[0].length);
+})();
+const COLOR_WORDS = [
+  ...COLORS.filter(c => c.k !== 'denim').map(c => [c.n, c.k]),
+  ['검정', 'black'], ['검은', 'black'], ['까만', 'black'], ['흰', 'white'], ['하얀', 'white'], ['회색', 'gray'], ['남색', 'navy'],
+  ['빨간', 'red'], ['분홍', 'pink'], ['초록', 'green'], ['노란', 'yellow'], ['파란', 'blue'], ['보라', 'purple'], ['갈색', 'brown'],
+];
+const OCC_RULES = [
+  [/결혼식|장례|면접|상견례|격식|시상식|행사|돌잔치|정장/, 'formal'],
+  [/교회|예배|성당|미사/, 'church'],
+  [/운동|헬스|러닝|런닝|등산|요가|필라테스|자전거|축구|농구|테니스|골프|배드민턴/, 'sport'],
+  [/데이트|소개팅|썸|여자\s?친구|남자\s?친구|여친|남친|기념일|공연|전시|레스토랑|파티/, 'date'],
+  [/회사|출근|사무실|학교|수업|미팅|회의|알바|근무|일하러|업무|강의|도서관|투썸|매장/, 'work'],
+  [/동네|마트|집\s?앞|편의점|카페|친구|놀러|쇼핑|여행|나들이|영화|약속|밥|산책|외출/, 'daily'],
+];
+function findWord(t, list) { for (const [w, v] of list) { const i = t.indexOf(w); if (i >= 0) return { w, v, i }; } return null; }
+
+function parseAsk(text) {
+  let t = text.replace(/\s+/g, ' ');
+  const p = { colors: [], avoidSubs: [], avoidColors: [] };
+  // "청바지 말고", "검정은 싫어" 같은 제외 표현을 먼저 뽑고 지운다
+  t = t.replace(/(\S+?)\s*(?:은|는|이|가|을|를)?\s*(?:말고|빼고|싫|별로|안\s?입)/g, (m, w) => {
+    const s = findWord(w, SUB_WORDS), c = findWord(w, COLOR_WORDS);
+    if (s) p.avoidSubs.push(s.v); else if (c) p.avoidColors.push(c.v);
+    return ' ';
+  });
+  for (const [re, k] of OCC_RULES) if (re.test(t)) { p.occ = k; break; }
+  if (/내일/.test(t)) p.day = 1; else if (/오늘/.test(t)) p.day = 0;
+  if (/깔끔|단정|포멀|댄디|차려|갖춰|세미|클래식|오피스|격식\s?있/.test(t)) p.fDelta = 0.6;
+  else if (/편하게|편한|캐주얼|꾸안꾸|대충|루즈|편히|막\s?입/.test(t)) p.fDelta = -0.5;
+  if (/따뜻하게|춥|추워|추운|두껍게|든든/.test(t)) p.adj = -3;
+  else if (/시원하게|덥|더워|더운|얇게|가볍게/.test(t)) p.adj = 3;
+  if (/어둡|시크|모노톤|차분|무채색/.test(t)) p.tone = 'dark';
+  else if (/밝|화사|산뜻|상큼|포인트|컬러풀|화려/.test(t)) p.tone = 'bright';
+  if (/스포티|운동복|애슬레저/.test(t)) p.sporty = true;
+  const sub = findWord(t.replace(/청바지/g, ' 청바지 '), SUB_WORDS);
+  if (sub) p.want = { sub: sub.v, cat: SUB_CAT[sub.v] };
+  for (const [w, k] of COLOR_WORDS) if (t.includes(w) && !(w === '데님' && sub) && !p.colors.includes(k)) p.colors.push(k);
+  p.again = /다른|다시|바꿔|별로|또/.test(text);
+  p.said = !!(p.occ || p.fDelta || p.adj || p.tone || p.sporty || p.want || p.colors.length || p.avoidSubs.length || p.avoidColors.length || p.again || p.day !== undefined);
+  return p;
+}
+function mergeReq(prev, p) {
+  const fresh = !prev || (p.occ && p.occ !== prev.occ);
+  const r = fresh ? { day: prev?.day ?? 0, occ: 'daily', fDelta: 0, adj: 0, colors: [], avoidSubs: [], avoidColors: [], seed: 0, occSaid: false }
+    : { ...prev, colors: [...prev.colors], avoidSubs: [...prev.avoidSubs], avoidColors: [...prev.avoidColors], seed: prev.seed + 1 };
+  if (p.occ) { r.occ = p.occ; r.occSaid = true; }
+  if (p.day !== undefined) r.day = p.day;
+  if (p.fDelta) r.fDelta = Math.sign(p.fDelta) === Math.sign(r.fDelta) ? Math.max(-1, Math.min(1.2, r.fDelta + p.fDelta)) : p.fDelta;
+  if (p.adj) r.adj = Math.max(-6, Math.min(6, r.adj + p.adj));
+  if (p.tone) r.tone = p.tone;
+  if (p.sporty) r.sporty = true;
+  if (p.want) r.want = p.want;
+  if (p.colors.length) r.colors = p.colors;
+  r.avoidSubs.push(...p.avoidSubs); r.avoidColors.push(...p.avoidColors);
+  if (r.want && r.avoidSubs.includes(r.want.sub)) r.want = null;
+  return r;
+}
+const reqOpts = r => ({
+  day: r.day, occ: r.occ, adj: r.adj, fDelta: r.fDelta, seed: r.seed, pin: null, want: r.want || null,
+  pref: { colors: r.colors, tone: r.tone, sporty: r.sporty, avoidSubs: r.avoidSubs, avoidColors: r.avoidColors },
+});
+function styleLabel(r) {
+  return [r.fDelta > 0 ? '깔끔하게' : r.fDelta < 0 ? '편하게' : '', r.tone === 'dark' ? '차분한 톤' : r.tone === 'bright' ? '밝은 톤' : '',
+    r.sporty ? '스포티하게' : '', r.colors.length ? r.colors.map(c => col(c).n).join('·') + ' 위주' : '', r.want ? `${r.want.sub} 넣어서` : '']
+    .filter(Boolean).join(', ');
+}
+
+function ruleChat(text) {
+  const c = st.chat;
+  const hasCore = st.items.some(i => i.cat === 'dress') || (st.items.some(i => i.cat === 'top') && st.items.some(i => i.cat === 'bottom'));
+  if (!hasCore) return { r: 'a', t: '코디를 고르려면 상의와 하의(또는 원피스)가 최소 한 벌씩 필요해요. 아래 ＋ 버튼으로 옷부터 등록해 주세요.' };
+  const p = parseAsk(text);
+  const req = mergeReq(c.req, p); c.req = req;
+  const opts = reqOpts(req), ctx = makeCtx(opts);
+  ctx.shown = new Set(c.outs.map(x => comboKey(x.sl)));   // 이 대화에서 이미 보여준 조합은 뒤로
+  const outs = generate(ctx);
+  if (!outs.length) return { r: 'a', t: '조건에 맞는 조합을 못 찾았어요. 조건을 조금 풀어서 다시 말씀해 주세요.' };
+  const o = outs[0];
+  const style = styleLabel(req);
+  const idx = c.outs.push({ sl: o.sl, notes: o.notes, src: 'rule', opts, occ: req.occ, title: `${OCC[req.occ].l}${style ? ' · ' + style : ''}` }) - 1;
+  const dl = req.day ? '내일' : '오늘';
+  let t = `${dl} 체감 ${Math.round(ctx.feels)}°, ${BAND[ctx.W]}${ctx.rain ? '. 비 소식도 있어요' : ''}. `;
+  t += p.again && !p.occ ? '다른 조합으로 골라 봤어요.' : `${OCC[req.occ].l}${style ? `, ${style}` : ''} 기준으로 이렇게 입어 보세요.`;
+  if (req.want && !st.items.some(i => i.sub === req.want.sub && !i.laundry)) t += ` (옷장에 ${req.want.sub} 종류가 없어서 비슷하게 골랐어요)`;
+  if (!req.occSaid && !p.said) t += '\n어디 가시는지, 어떤 느낌을 원하시는지 말씀해 주시면 더 맞춰 드릴게요.';
+  return { r: 'a', t, os: [idx] };
+}
+
+const CHAT_SCHEMA = {
+  type: 'object', additionalProperties: false, required: ['reply', 'occasion', 'day', 'outfits'],
+  properties: {
+    reply: { type: 'string' },
+    occasion: { type: 'string', enum: Object.keys(OCC) },
+    day: { type: 'integer', enum: [0, 1] },
+    outfits: STYLE_SCHEMA.properties.outfits,
+  },
+};
+const CHAT_SYSTEM = `너는 사용자의 옷장 앱 속 개인 스타일리스트다. 사용자가 어디 가는지, 어떤 스타일로 입고 싶은지 말하면 아래 옷장에 실제로 있는 옷(id)만으로 코디를 고른다.
+- 보통 코디 1개, 사용자가 여러 개를 원하면 최대 3개. 각 코디는 상의+하의(또는 원피스·셋업), 날씨에 따라 아우터, 그리고 신발. 소품은 꼭 필요할 때만.
+- 날씨(체감온도·비)에 맞는 두께, 상황에 맞는 격식, 색 조화(포인트 색은 하나), 최근 7일에 입은 조합은 피한다.
+- 이전에 추천한 코디가 대화에 있으면 "다른 거"에는 겹치지 않게 고른다. "더 따뜻하게" 같은 수정 요청은 이전 코디를 고쳐서 준다.
+- 정보가 부족해도 웬만하면 바로 하나 골라 주고, reply 끝에 짧게 되묻는다.
+- reply는 한국어 존댓말 2~3문장, 친근하고 간결하게, 이모지 없이. 왜 이 조합인지 한 문장 포함.
+- 옷과 상관없는 말에는 짧게 답하고 outfits는 빈 배열.
+- title은 6자 안팎, reason은 한 문장. occasion은 상황에 가장 가까운 키(daily 일상, work 출근·학교, date 데이트, church 교회, formal 격식, sport 운동). day는 오늘 0, 내일 1.`;
+async function aiChat() {
+  const c = st.chat;
+  const wx = d => { const x = makeCtx({ day: d, adj: 0, pin: null }); return x.w ? { 체감: Math.round(x.feels), 최저: Math.round(x.w.min), 최고: Math.round(x.w.max), 강수확률: x.w.rain, 일교차: Math.round(x.swing) } : { 체감: Math.round(x.feels) }; };
+  const messages = [];
+  for (const m of c.msgs.slice(-16)) {
+    let t = m.t;
+    if (m.r === 'a') for (const oi of m.os || []) {
+      const o = c.outs[oi]; if (!o) continue;
+      t += `\n[추천했던 코디: ${SLOT_ORDER.map(k => o.sl[k] && byId(o.sl[k])).filter(Boolean).map(i => `${itemName(i)}(${i.id})`).join(' + ')}]`;
+    }
+    const role = m.r === 'u' ? 'user' : 'assistant';
+    if (messages.length && messages.at(-1).role === role) messages.at(-1).content += '\n' + t; else messages.push({ role, content: t });
+  }
+  while (messages.length && messages[0].role !== 'user') messages.shift();
+  const res = await callClaude({
+    system: CHAT_SYSTEM + '\n\n' + JSON.stringify({ 날씨: { 오늘: wx(0), 내일: wx(1) }, 최근7일착용: recentForAI(), 옷장: closetForAI() }),
+    messages, schema: CHAT_SCHEMA, maxTokens: 6000,
+  });
+  const occ = OCC[res.occasion] ? res.occasion : 'daily', day = res.day === 1 ? 1 : 0;
+  const os = [];
+  for (const o of res.outfits || []) {
+    const sl = {};
+    for (const id of o.item_ids) { const it = byId(id); if (it && !sl[it.cat]) sl[it.cat] = id; }
+    if (!(sl.dress || (sl.top && sl.bottom))) continue;
+    os.push(c.outs.push({ sl, title: o.title, reason: o.reason, src: 'ai', occ, opts: { day, occ, adj: 0, pin: null } }) - 1);
+  }
+  c.req = null;
+  return { r: 'a', t: res.reply, os, ai: true };
+}
+
+async function sendChat(text) {
+  text = String(text || '').trim();
+  if (!text || st.chatBusy) return;
+  const c = st.chat;
+  c.msgs.push({ r: 'u', t: text }); st.chatBusy = true; saveChat(); render();
+  let msg = null;
+  if (S.apiKey) {
+    try { msg = await aiChat(); } catch (e) { console.error(e); toast('AI 연결 실패 — 기본 추천으로 답할게요', 3000); }
+  }
+  if (!msg) msg = ruleChat(text);
+  c.msgs.push(msg); st.chatBusy = false; saveChat();
+  if (st.tab === 'chat') render();
+  if (msg.os?.length) outfitPopup(msg.os[0]);
+}
+
+function chatHTML() {
+  const c = st.chat;
+  const greet = `<div class="msg a"><div class="bubble">어디 가세요? 어떤 느낌으로 입고 싶은지 편하게 말씀해 주세요.<span class="eg">예) 저녁에 데이트, 깔끔하게 · 내일 출근인데 따뜻하게 · 청바지 입고 싶어 · 검정 말고 밝게</span></div></div>`;
+  return `${c.msgs.length ? `<div class="chat-top"><span class="muted">${S.apiKey ? 'AI 스타일리스트' : '기본 모드 · AI 키를 넣으면 더 똑똑해져요'}</span><button class="link" data-a="chatnew">새 대화</button></div>` : ''}
+  <div class="chat">${greet}${c.msgs.map(chatMsg).join('')}${st.chatBusy ? '<div class="msg a"><div class="bubble typing"><i></i><i></i><i></i></div></div>' : ''}</div>`;
+}
+function chatMsg(m) {
+  if (m.r === 'u') return `<div class="msg u"><div class="bubble">${esc(m.t)}</div></div>`;
+  const looks = (m.os || []).map(oi => {
+    const o = st.chat.outs[oi]; if (!o) return '';
+    const items = SLOT_ORDER.map(k => o.sl[k] && byId(o.sl[k])).filter(Boolean);
+    return items.length ? `<button class="mini-look" data-a="look" data-v="${oi}">${items.map(thumb).join('')}<span>크게 보기 ›</span></button>` : '';
+  }).join('');
+  return `<div class="msg a"><div class="bubble">${esc(m.t)}${looks}</div></div>`;
+}
+function renderChatChips() {
+  const first = !st.chat.msgs.length;
+  const qs = first ? ['회사 가요', '데이트, 깔끔하게', '교회 가요', '동네 편하게', '운동하러 가요', '내일 뭐 입지?']
+    : ['다른 거', '더 따뜻하게', '더 가볍게', '더 깔끔하게', '더 편하게', '밝은 색으로', '어둡게'];
+  $('#chatChips').innerHTML = qs.map(q => `<button class="chip" data-q="${esc(q)}">${esc(q)}</button>`).join('');
+}
+
+function outfitPopup(i) {
+  const o = st.chat.outs[i]; if (!o) return;
+  const slots = SLOT_ORDER.filter(k => o.sl[k] && byId(o.sl[k]));
+  if (!slots.length) { toast('삭제된 옷이라 열 수 없어요'); return; }
+  const ctx = makeCtx(o.opts);
+  const notes = (o.src === 'ai' ? [o.reason] : o.notes || []).filter(Boolean).slice(0, 3);
+  openSheet(`
+    <div class="look-top">
+      <div><div class="muted" style="font-size:13px">${o.opts?.day ? '내일' : '오늘'} · 체감 ${Math.round(ctx.feels)}° · ${esc(OCC[o.occ]?.l || '')}</div>
+      <h3>${esc(o.title || '추천 코디')}</h3></div>
+      ${o.src === 'ai' ? '<span class="badge ai">AI</span>' : ''}
+    </div>
+    <div class="look">${slots.map(k => { const it = byId(o.sl[k]); return `<button class="look-item" data-swap="${k}">${thumb(it)}<span><em>${CATS[k].l}</em>${esc(itemName(it))}</span></button>`; }).join('')}</div>
+    ${notes.length ? `<ul class="o-notes">${notes.map(n => `<li>${esc(n)}</li>`).join('')}</ul>` : ''}
+    <div class="o-act"><button class="btn primary" data-pa="wear">이걸로 입기</button><button class="btn" data-pa="more">다른 거</button></div>
+    <div class="muted" style="font-size:12px;margin-top:10px;text-align:center">옷을 누르면 다른 옷으로 바꿀 수 있어요</div>`, body => {
+    body.addEventListener('click', async e => {
+      const s = e.target.closest('[data-swap]'); if (s) { swapSheet('chat', i, s.dataset.swap); return; }
+      const b = e.target.closest('[data-pa]'); if (!b) return;
+      if (b.dataset.pa === 'wear') { if (await wear('chat', i)) closeSheet(); }
+      if (b.dataset.pa === 'more') { closeSheet(); sendChat('다른 거 보여줘'); }
+    });
+  });
 }
 
 // ───────── 화면: 기록 ─────────
@@ -841,7 +1077,7 @@ function settingsHTML() {
 
   <div class="section-title">초기화</div>
   <section class="card"><button class="btn ghost danger wide" data-a="wipe">모든 옷과 기록 지우기</button></section>
-  <p class="muted" style="text-align:center;font-size:12px">옷장 v1 · 날씨: Open-Meteo</p>`;
+  <p class="muted" style="text-align:center;font-size:12px">옷장 v2 · 날씨: Open-Meteo</p>`;
 }
 function locSheet() {
   openSheet(`<h3>날씨 위치</h3>
@@ -912,13 +1148,17 @@ function openSheet(html, bind) {
 function closeSheet() { $('#sheet').hidden = true; document.body.style.overflow = ''; }
 
 // ───────── 라우팅·이벤트 ─────────
-const TITLES = { today: '오늘 뭐 입지', closet: '내 옷장', add: '옷 등록', log: '기록', settings: '설정' };
-const VIEWS = { today: todayHTML, closet: closetHTML, add: addHTML, log: logHTML, settings: settingsHTML };
+const TITLES = { today: '오늘 뭐 입지', chat: '스타일리스트', closet: '내 옷장', add: '옷 등록', log: '기록', settings: '설정' };
+const VIEWS = { today: todayHTML, chat: chatHTML, closet: closetHTML, add: addHTML, log: logHTML, settings: settingsHTML };
 function go(tab) { st.tab = tab; render(); window.scrollTo({ top: 0 }); }
 function render() {
   document.querySelectorAll('.tabs button').forEach(b => b.classList.toggle('active', b.dataset.tab === st.tab));
   $('#title').textContent = TITLES[st.tab];
   $('#view').innerHTML = VIEWS[st.tab]();
+  $('#view').classList.toggle('chat-view', st.tab === 'chat');
+  $('#chatbar').hidden = st.tab !== 'chat';
+  $('#gear').classList.toggle('active', st.tab === 'settings');
+  if (st.tab === 'chat') { renderChatChips(); requestAnimationFrame(() => window.scrollTo(0, document.body.scrollHeight)); }
   if (st.tab === 'add' && st.queue.length) {
     const q = st.queue[st.qi], f = $('#qform');
     bindForm(f, q.d, () => { f.innerHTML = formHTML(q.d, true); });
@@ -928,6 +1168,18 @@ function render() {
   });
 }
 
+$('#gear').addEventListener('click', () => go('settings'));
+$('#chatForm').addEventListener('submit', e => { e.preventDefault(); const i = $('#chatInput'); const t = i.value; i.value = ''; sendChat(t); });
+$('#chatChips').addEventListener('click', e => { const b = e.target.closest('[data-q]'); if (b) sendChat(b.dataset.q); });
+if (window.visualViewport) {
+  const vv = window.visualViewport;
+  const onVV = () => {
+    const kb = Math.max(0, window.innerHeight - vv.height - vv.offsetTop);
+    document.body.classList.toggle('kb', kb > 80);
+    document.body.style.setProperty('--kb', kb + 'px');
+  };
+  vv.addEventListener('resize', onVV); vv.addEventListener('scroll', onVV);
+}
 document.querySelector('.tabs').addEventListener('click', e => {
   const b = e.target.closest('[data-tab]'); if (!b) return;
   if (b.dataset.tab === 'add' && st.tab === 'add' && !st.queue.length) { $('#fileInput').click(); return; }
@@ -964,6 +1216,9 @@ $('#view').addEventListener('click', async e => {
       saveS(); render(); break;
     }
     case 'ai': askStylist(); break;
+    case 'look': outfitPopup(+v); break;
+    case 'chatnew': st.chat = { date: dateKey(), msgs: [], outs: [], req: null }; saveChat(); render(); break;
+    case 'gochat': go('chat'); break;
     case 'filter': st.filter = v; render(); break;
     case 'item': itemSheet(v); break;
     case 'pick': $('#fileInput').click(); break;
@@ -997,6 +1252,7 @@ async function loadAll() {
 }
 
 (async function init() {
+  st.chat = loadChat();
   try { await loadAll(); } catch (e) { console.error(e); toast('저장소를 열 수 없어요(사생활 보호 모드?)', 5000); }
   render();
   await loadWeather();
