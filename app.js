@@ -113,7 +113,7 @@ const DB = (() => {
 const S = Object.assign({
   loc: { lat: 37.5665, lon: 126.978, name: '서울' },
   personal: 0,            // 체감 보정(추위 타면 −, 더위 타면 +)
-  apiKey: '', model: 'claude-opus-5-5', autoTag: true, localTag: true,
+  apiKey: '', model: 'claude-opus-5-5', autoTag: true, localTag: true, showPhoto: false,
   occasion: 'daily',
 }, ls.get('closet.settings', {}));
 const saveS = () => ls.set('closet.settings', S);
@@ -136,8 +136,88 @@ function photoURL(it) {
 function dropURL(id) { if (urls.has(id)) { URL.revokeObjectURL(urls.get(id)); urls.delete(id); } }
 const itemName = it => it.name || `${col(it.color).n} ${it.sub}`;
 
+// ───────── 옷 그림 ─────────
+// 옷장 사진을 잘라 낸 조각은 옷 모양이 안 보여서, 종류·색·무늬로 옷 그림을 그려 보여 준다(실제 사진은 옷을 누르면 보임).
+const G_LONG = 'M35 14L44 11Q50 17 56 11L65 14L84 24L91 63L81 65L74 37V88H26V37L19 65L9 63L16 24Z';
+const G_SHORT = 'M35 14L44 11Q50 17 56 11L65 14L87 27L80 42L74 38V88H26V38L20 42L13 27Z';
+const G_SLEEVELESS = 'M38 11Q50 22 62 11L69 14Q67 30 74 37V88H26V37Q33 30 31 14Z';
+const G_JACKET = 'M34 12L43 9L50 16L57 9L66 12L86 23L93 69L82 71L76 38V90H24V38L18 71L7 69L14 23Z';
+const G_COAT = 'M34 8L43 5L50 12L57 5L66 8L86 19L93 67L82 69L77 34V96H23V34L18 69L7 67L14 19Z';
+const G_VEST = 'M36 10L44 8L50 16L56 8L64 10Q64 28 74 36V90H26V36Q36 28 36 10Z';
+const G_PANTS = 'M28 8H72L77 93H56L50 34L44 93H23Z';
+const G_SHORTS = 'M27 22H73L78 70H55L50 46L45 70H22Z';
+const G_SKIRT = 'M35 14H65L81 84Q50 90 19 84Z';
+const G_DRESS = 'M38 8Q50 18 62 8L67 12L64 38L80 93H20L36 38L33 12Z';
+const G_SHOE = 'M10 62V48Q22 48 34 36L50 38Q56 52 84 54Q92 56 92 66H10Z';
+const G_BOOT = 'M18 64V20H46V42Q50 50 80 52Q90 54 90 66H18Z';
+function garmentSVG(it) {
+  const c = col(it.color), light = c.L > 0.62, sub = it.sub || '', name = it.name || '';
+  const ln = light ? 'rgba(0,0,0,.28)' : 'rgba(255,255,255,.38)';
+  const out = light ? 'rgba(0,0,0,.32)' : 'rgba(0,0,0,.45)';
+  const pid = 'gp' + String(it.id).replace(/\W/g, '');
+  let pat = '', fill = c.hex;
+  if (/스트라이프|줄무늬|stripe/i.test(name)) {
+    pat = `<pattern id="${pid}" width="7" height="7" patternUnits="userSpaceOnUse"><rect width="7" height="7" fill="${c.hex}"/><rect width="7" height="2.4" fill="${ln}"/></pattern>`;
+  } else if (/체크|check|플란넬/i.test(name)) {
+    pat = `<pattern id="${pid}" width="12" height="12" patternUnits="userSpaceOnUse"><rect width="12" height="12" fill="${c.hex}"/><rect width="12" height="4" fill="${ln}"/><rect width="4" height="12" fill="${ln}"/></pattern>`;
+  } else if (it.pattern) {
+    pat = `<pattern id="${pid}" width="9" height="9" patternUnits="userSpaceOnUse"><rect width="9" height="9" fill="${c.hex}"/><circle cx="4.5" cy="4.5" r="1.4" fill="${ln}"/></pattern>`;
+  }
+  if (pat) fill = `url(#${pid})`;
+  const L = (d, w = 1.3) => `<path d="${d}" fill="none" stroke="${ln}" stroke-width="${w}" stroke-linecap="round"/>`;
+  const body = d => `<path d="${d}" fill="${fill}" stroke="${out}" stroke-width="1.2" stroke-linejoin="round"/>`;
+  const dots = (x, ys) => ys.map(y => `<circle cx="${x}" cy="${y}" r="1.3" fill="${ln}"/>`).join('');
+  let g;
+  switch (sub) {
+    case '반팔 티': g = body(G_SHORT) + L('M41 12Q50 21 59 12'); if (it.pattern && !pat) g += `<rect x="40" y="36" width="20" height="16" rx="3" fill="${ln}"/>`; break;
+    case '민소매': g = body(G_SLEEVELESS); break;
+    case '셔츠': case '블라우스':
+      g = body(G_LONG) + `<path d="M44 11L50 22L39 20ZM56 11L50 22L61 20Z" fill="${fill}" stroke="${out}" stroke-width="1"/>` + L('M50 22V88', 1) + dots(53, [30, 42, 54, 66, 78]) + L('M10 58L19 60M81 60L90 58'); break;
+    case '니트': g = body(G_LONG) + L('M41 12Q50 21 59 12', 2.4) + L('M27 82H73M27 85H73', 1) + L('M10 58L19 60M10 61L19 63M81 60L90 58M81 63L90 61', 1); break;
+    case '맨투맨': g = body(G_LONG) + L('M41 12Q50 21 59 12', 2) + L('M27 82H73', 2) + L('M10 59L19 61M81 61L90 59', 2); break;
+    case '후드':
+      g = `<path d="M37 15Q36 0 50 0Q64 0 63 15" fill="${fill}" stroke="${out}" stroke-width="1.2"/>` + body(G_LONG) + L('M42 13Q50 24 58 13') + L('M46 20V32M54 20V32', 1) + `<path d="M36 58H64L60 74H40Z" fill="none" stroke="${ln}" stroke-width="1.3"/>` + L('M27 83H73', 2); break;
+    case '긴팔 티': g = body(G_LONG) + L('M41 12Q50 21 59 12'); break;
+    case '청바지':
+      g = body(G_PANTS) + L('M28 15H72', 1) + L('M31 15Q33 24 41 24M69 15Q67 24 59 24', 1.2) + `<path d="M50 15V34" stroke="#d9a441" stroke-width="1" stroke-dasharray="2 2"/><path d="M28 15H72" stroke="#d9a441" stroke-width=".8" stroke-dasharray="2 2"/>`; break;
+    case '슬랙스': g = body(G_PANTS) + L('M28 15H72', 1) + L('M36 20L34 92M64 20L66 92', .9); break;
+    case '면바지': g = body(G_PANTS) + L('M28 15H72', 1) + L('M31 15L37 26M69 15L63 26', 1.2); break;
+    case '트레이닝': g = body(G_PANTS) + L('M28 15H72', 2.2) + L('M24 86H44M56 86H76', 2.2) + L('M26 18L23.5 84M74 18L76.5 84', 1.6) + L('M47 15L46 24M53 15L54 24', .9); break;
+    case '반바지': g = body(G_SHORTS) + L('M27 28H73', 1) + L('M31 28L37 38M69 28L63 38', 1.2); break;
+    case '치마': g = body(G_SKIRT) + L('M35 20H65', 1) + L('M42 22L36 84M50 22V87M58 22L64 84', .8); break;
+    case '패딩':
+      g = body(G_JACKET) + `<path d="M40 4H60L58 14H42Z" fill="${fill}" stroke="${out}" stroke-width="1"/>` + L('M50 6V90', 1.4) + L('M25 30H75M25 44H75M25 58H75M25 72H75M16 36L20 36M84 36L80 36M14 50L19 50M86 50L81 50', 1.6); break;
+    case '가디건': g = body(G_LONG) + L('M41 12L50 40L59 12', 1.4) + L('M50 40V88', 1) + dots(52, [48, 58, 68, 78]) + L('M27 84H73M10 58L19 60M81 60L90 58', 1.4); break;
+    case '바람막이': g = `<path d="M38 13Q37 1 50 1Q63 1 62 13" fill="${fill}" stroke="${out}" stroke-width="1.2"/>` + body(G_JACKET) + L('M50 14V90', 1.6) + L('M28 60L38 58M72 60L62 58', 1.4); break;
+    case '조끼': g = body(G_VEST) + L('M50 16V90', 1) + L('M30 60H40M60 60H70', 1.4); break;
+    case '야상': g = body(G_JACKET) + `<path d="M42 9L50 18L58 9" fill="none" stroke="${ln}" stroke-width="1.6"/>` + L('M50 18V90', 1.2) + `<rect x="30" y="32" width="13" height="12" rx="1" fill="none" stroke="${ln}" stroke-width="1.2"/><rect x="57" y="32" width="13" height="12" rx="1" fill="none" stroke="${ln}" stroke-width="1.2"/><rect x="29" y="62" width="14" height="14" rx="1" fill="none" stroke="${ln}" stroke-width="1.2"/><rect x="57" y="62" width="14" height="14" rx="1" fill="none" stroke="${ln}" stroke-width="1.2"/>`; break;
+    case '가죽자켓': g = body(G_JACKET) + `<path d="M43 9L36 22L44 26L50 16M57 9L64 22L56 26L50 16" fill="none" stroke="${ln}" stroke-width="1.4"/>` + L('M56 26L46 90', 1.6) + L('M30 40L38 38M62 62L70 60', 1.4); break;
+    case '코트': g = body(G_COAT) + `<path d="M43 5L37 22L45 26L50 12M57 5L63 22L55 26L50 12" fill="none" stroke="${ln}" stroke-width="1.4"/>` + L('M50 26V96', 1) + dots(46, [40, 54, 68]) + dots(54, [40, 54, 68]) + L('M27 64L37 62M73 64L63 62', 1.2); break;
+    case '트렌치': g = body(G_COAT) + `<path d="M43 5L36 22L45 26L50 12M57 5L64 22L55 26L50 12" fill="none" stroke="${ln}" stroke-width="1.4"/>` + L('M50 26V96', 1) + dots(44, [34, 44]) + dots(56, [34, 44]) + `<rect x="23" y="50" width="54" height="5" fill="${ln}"/><rect x="47" y="49" width="6" height="7" fill="none" stroke="${out}" stroke-width="1"/>`; break;
+    case '자켓': case '블레이저': case '셋업': default:
+      if (it.cat === 'bottom') { g = body(G_PANTS) + L('M28 15H72', 1); break; }
+      if (it.cat === 'top') { g = body(G_LONG) + L('M41 12Q50 21 59 12'); break; }
+      if (it.cat === 'dress') { g = body(G_DRESS) + L('M36 38H64', 1); break; }
+      if (it.cat === 'shoes') {
+        if (sub === '부츠') g = body(G_BOOT) + `<rect x="18" y="62" width="72" height="6" rx="2" fill="${out}"/>` + L('M26 26H40M26 32H40M26 38H40', 1);
+        else g = body(G_SHOE) + `<rect x="10" y="64" width="82" height="6" rx="2" fill="${light ? '#cfcfcf' : '#f2f2f2'}" stroke="${out}" stroke-width="1"/>` + (sub === '운동화' ? L('M36 42L44 46M40 39L48 43M44 37L52 41', 1.2) : '');
+        break;
+      }
+      if (it.cat === 'acc') {
+        g = sub === '목도리' ? body('M20 20H80V36H52V92H38V36H20Z') + L('M40 92V98M45 92V98M50 92V98', 1)
+          : sub === '모자' ? body('M24 62Q24 28 50 28Q76 28 76 62Z') + body('M20 62H90Q90 70 76 70H20Z')
+          : sub === '가방' ? `<path d="M36 34Q36 16 50 16Q64 16 64 34" fill="none" stroke="${out}" stroke-width="3"/>` + body('M22 34H78L82 88H18Z')
+          : `<circle cx="50" cy="50" r="28" fill="${fill}" stroke="${out}" stroke-width="1.2"/>`;
+        break;
+      }
+      // 자켓·블레이저
+      g = body(G_JACKET) + `<path d="M43 9L36 24L45 28L50 16M57 9L64 24L55 28L50 16" fill="${fill}" stroke="${ln}" stroke-width="1.4"/>` + L('M50 28V90', 1) + dots(53, [46, 60]) + L('M28 64L38 62M72 64L62 62', 1.2) + L('M58 38L66 37', 1.2);
+  }
+  return `<svg viewBox="-4 -4 108 108" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">${pat ? `<defs>${pat}</defs>` : ''}${g}</svg>`;
+}
 function thumb(it) {
-  if (it.photo) return `<img class="thumb" src="${photoURL(it)}" alt="${esc(itemName(it))}" loading="lazy">`;
+  if (it.photo && S.showPhoto) return `<img class="thumb" src="${photoURL(it)}" alt="${esc(itemName(it))}" loading="lazy">`;
+  return `<div class="thumb garment" role="img" aria-label="${esc(itemName(it))}">${garmentSVG(it)}</div>`;
   return `<div class="thumb swatch" style="--c:${col(it.color).hex}"><span>${esc(it.sub)}</span></div>`;
 }
 
@@ -502,7 +582,8 @@ function itemSheet(id) {
   const d = { ...it };
   const draw = body => {
     body.innerHTML = `
-      ${it.photo ? `<img class="q-photo" src="${photoURL(it)}" alt="">` : ''}
+      <div class="item-views"><div class="thumb garment">${garmentSVG(it)}</div>${it.photo ? `<img class="thumb" src="${photoURL(it)}" alt="실제 사진">` : ''}</div>
+      ${it.photo ? '<div class="muted" style="font-size:12px;margin-top:4px">왼쪽: 옷 그림 · 오른쪽: 실제 사진</div>' : ''}
       <div class="muted" style="font-size:13px;margin-top:8px">${it.wearCount ? `${it.wearCount}번 입음 · 마지막 ${daysSince(it.lastWorn) === 0 ? '오늘' : daysSince(it.lastWorn) + '일 전'}` : '아직 기록 없음'}</div>
       <div class="row" style="margin-top:12px">
         <button class="btn" data-x="pin">이 옷으로 코디</button>
@@ -1225,6 +1306,12 @@ function settingsHTML() {
     <div class="row"><button class="btn" data-a="pers" data-v="-1">추위 탐 −</button><b style="min-width:52px;text-align:center">${S.personal > 0 ? '+' : ''}${S.personal}°</b><button class="btn" data-a="pers" data-v="1">더위 탐 +</button></div>
   </section>
 
+  <div class="section-title">옷 보기</div>
+  <section class="card">
+    <label class="tog"><input type="checkbox" data-a="showphoto" ${S.showPhoto ? 'checked' : ''}> 옷 그림 대신 실제 사진으로 보기</label>
+    <div class="muted" style="font-size:13px;margin-top:8px">기본은 종류·색·무늬로 그린 옷 그림이에요. 실제 사진은 옷을 누르면 언제든 볼 수 있어요.</div>
+  </section>
+
   <div class="section-title">사진 자동 분류 (무료)</div>
   <section class="card">
     <label class="tog"><input type="checkbox" data-a="localtag" ${S.localTag ? 'checked' : ''}> 사진 등록할 때 옷 종류 자동 분류</label>
@@ -1252,7 +1339,7 @@ function settingsHTML() {
 
   <div class="section-title">초기화</div>
   <section class="card"><button class="btn ghost danger wide" data-a="wipe">모든 옷과 기록 지우기</button></section>
-  <p class="muted" style="text-align:center;font-size:12px">옷장 v7 · 날씨: Open-Meteo</p>`;
+  <p class="muted" style="text-align:center;font-size:12px">옷장 v8 · 날씨: Open-Meteo</p>`;
 }
 function locSheet() {
   openSheet(`<h3>날씨 위치</h3>
@@ -1416,6 +1503,7 @@ $('#view').addEventListener('click', async e => {
       Object.assign(q.d, { cat: SUB_CAT[v], sub: v, warmth: SUB_DEF[v][0], formality: SUB_DEF[v][1], touched: true });
       render(); break;
     }
+    case 'showphoto': S.showPhoto = b.checked; saveS(); toast(S.showPhoto ? '실제 사진으로 보여요' : '옷 그림으로 보여요'); break;
     case 'localtag': S.localTag = b.checked; saveS(); toast(S.localTag ? '자동 분류를 켰어요' : '자동 분류를 껐어요'); break;
     case 'delwear': {
       if (!confirm('이 기록을 지울까요?')) break;
