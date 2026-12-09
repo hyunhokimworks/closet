@@ -129,6 +129,7 @@ const st = {
 const byId = id => st.items.find(i => i.id === id);
 const urls = new Map();
 function photoURL(it) {
+  if (typeof it.photo === 'string') return it.photo; // 불러오기로 들어온 사진(data URL)
   if (!urls.has(it.id)) urls.set(it.id, URL.createObjectURL(it.photo));
   return urls.get(it.id);
 }
@@ -1251,7 +1252,7 @@ function settingsHTML() {
 
   <div class="section-title">초기화</div>
   <section class="card"><button class="btn ghost danger wide" data-a="wipe">모든 옷과 기록 지우기</button></section>
-  <p class="muted" style="text-align:center;font-size:12px">옷장 v6 · 날씨: Open-Meteo</p>`;
+  <p class="muted" style="text-align:center;font-size:12px">옷장 v7 · 날씨: Open-Meteo</p>`;
 }
 function locSheet() {
   openSheet(`<h3>날씨 위치</h3>
@@ -1286,7 +1287,7 @@ async function setLoc(loc) { S.loc = loc; saveS(); closeSheet(); st.wx = null; r
 async function exportBackup() {
   toast('백업 만드는 중…');
   const items = [];
-  for (const it of st.items) items.push({ ...it, photo: it.photo ? await blobToDataURL(it.photo) : null });
+  for (const it of st.items) items.push({ ...it, photo: !it.photo ? null : typeof it.photo === 'string' ? it.photo : await blobToDataURL(it.photo) });
   const { apiKey, ...settings } = S;
   const json = JSON.stringify({ app: 'closet', v: 1, at: new Date().toISOString(), settings, items, wears: st.wears, dislikes: [...st.dislikes] });
   const name = `옷장백업-${dateKey()}.json`;
@@ -1301,15 +1302,23 @@ const blobToDataURL = b => new Promise((res, rej) => { const r = new FileReader(
 async function importBackup(file) {
   try {
     const d = JSON.parse(await file.text());
-    if (d.app !== 'closet') throw new Error('옷장 백업 파일이 아니에요');
+    if (d.app !== 'closet' || !Array.isArray(d.items)) throw new Error('옷장 백업 파일이 아니에요');
+    d.wears = d.wears || [];
     if (!confirm(`옷 ${d.items.length}벌, 기록 ${d.wears.length}개를 불러올까요? 같은 옷은 덮어씁니다.`)) return;
-    const items = [];
-    for (const it of d.items) items.push({ ...it, photo: it.photo ? await (await fetch(it.photo)).blob() : null });
-    await DB.putMany('items', items); await DB.putMany('wears', d.wears);
+    toast('불러오는 중…', 60000);
+    // 아이폰 홈 화면 앱은 IndexedDB에 Blob 저장이 실패하는 경우가 있어, 사진은 문자열(data URL) 그대로 한 벌씩 저장한다.
+    let ok = 0; const fails = [];
+    for (const it of d.items) {
+      try { await DB.put('items', { ...it, photo: it.photo || null }); ok++; }
+      catch (e) { fails.push(e.name + ': ' + e.message); }
+    }
+    if (d.wears.length) await DB.putMany('wears', d.wears);
+    if (!ok) throw new Error(fails[0] || '저장 실패');
     (d.dislikes || []).forEach(k => st.dislikes.add(k)); ls.set('closet.dislikes', [...st.dislikes]);
     if (d.settings) { const key = S.apiKey; Object.assign(S, d.settings, { apiKey: key }); saveS(); }
-    await loadAll(); toast('불러오기 완료'); render();
-  } catch (e) { toast('불러오기 실패: ' + e.message, 4000); }
+    await loadAll(); go('closet'); toast('불러오기 완료');
+    alert(`옷 ${ok}벌을 불러왔어요. 지금 옷장에 ${st.items.length}벌이 있어요.` + (fails.length ? `\n${fails.length}벌 실패: ${fails[0]}` : ''));
+  } catch (e) { alert('불러오기 실패\n' + (e.name || '') + ': ' + e.message); }
 }
 
 // ───────── 시트 ─────────
